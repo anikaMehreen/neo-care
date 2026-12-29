@@ -17,23 +17,35 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     $date       = $_POST['consultation_date'];
     $reason     = $_POST['reason'];
 
-    try {
-        $stmt = $conn->prepare("INSERT INTO consultation 
-            (child_id, doctor_id, consultation_date, reason, status) 
-            VALUES (:child_id, :doctor_id, :date, :reason, 'pending')");
+    $child_check = $conn->prepare("SELECT 1 FROM child WHERE id = :id AND parent_id = :pid");
+    $child_check->execute([':id' => $child_id, ':pid' => $parent_id]);
+    $valid_child = $child_check->fetchColumn();
 
-        if ($stmt->execute([
-            ':child_id' => $child_id,
-            ':doctor_id' => $doctor_id,
-            ':date' => $date,
-            ':reason' => $reason
-        ])) {
-            $message = "<div class='alert alert-success mt-3'>Consultation requested successfully!</div>";
-        } else {
-            $message = "<div class='alert alert-danger mt-3'>Failed to request consultation.</div>";
+    $doctor_check = $conn->prepare("SELECT 1 FROM web_user WHERE id = :id AND role = 'doctor'");
+    $doctor_check->execute([':id' => $doctor_id]);
+    $valid_doctor = $doctor_check->fetchColumn();
+
+    if (!$valid_child || !$valid_doctor) {
+        $message = "<div class='alert alert-danger mt-3'>Please select a valid child and doctor.</div>";
+    } else {
+        try {
+            $stmt = $conn->prepare("INSERT INTO consultation 
+                (child_id, doctor_id, consultation_date, reason, status) 
+                VALUES (:child_id, :doctor_id, :date, :reason, 'pending')");
+
+            if ($stmt->execute([
+                ':child_id' => $child_id,
+                ':doctor_id' => $doctor_id,
+                ':date' => $date,
+                ':reason' => $reason
+            ])) {
+                $message = "<div class='alert alert-success mt-3'>Consultation requested successfully!</div>";
+            } else {
+                $message = "<div class='alert alert-danger mt-3'>Failed to request consultation.</div>";
+            }
+        } catch (PDOException $e) {
+            $message = "<div class='alert alert-danger mt-3'>Error: " . $e->getMessage() . "</div>";
         }
-    } catch (PDOException $e) {
-        $message = "<div class='alert alert-danger mt-3'>Error: " . $e->getMessage() . "</div>";
     }
 }
 

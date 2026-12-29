@@ -1,6 +1,7 @@
 <?php
 session_start();
 require_once(__DIR__ . '/../../configuration/child_growth_db.php');
+require_once(__DIR__ . '/../../includes/helpers.php');
 
 if (!isset($_SESSION['user_id'])) {
     header("Location: ../auth/login.php");
@@ -41,20 +42,24 @@ if ($role === 'parent') {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['records']) && $role === 'parent' && $selected_child) {
-    foreach ($_POST['records'] as $mid => $data) {
-        $achieved = !empty($data['achieved']) ? 1 : 0;
+    foreach ($_POST['records'] as $data) {
+        $milestone_name = $data['milestone_name'] ?? '';
+        $achieved = !empty($data['achieved']);
         $notes = !empty($data['notes']) ? $data['notes'] : null;
 
-        $chk = $conn->prepare("SELECT id FROM milestone_record WHERE child_id=:cid AND milestone_id=:mid");
-        $chk->execute([':cid'=>$selected_child, ':mid'=>$mid]);
+        $chk = $conn->prepare("SELECT id, record_date FROM milestone_record WHERE child_id=:cid AND milestone_name=:mname");
+        $chk->execute([':cid'=>$selected_child, ':mname'=>$milestone_name]);
         $exists = $chk->fetch();
 
+        // The record date is the day the milestone was marked as achieved.
+        $record_date = $achieved ? ($exists['record_date'] ?? date('Y-m-d')) : null;
+
         if ($exists) {
-            $stmt = $conn->prepare("UPDATE milestone_record SET achieved=:achieved, notes=:notes WHERE id=:id");
-            $stmt->execute([':achieved'=>$achieved, ':notes'=>$notes, ':id'=>$exists['id']]);
-        } else {
-            $stmt = $conn->prepare("INSERT INTO milestone_record (child_id, milestone_id, achieved, notes) VALUES (:cid, :mid, :achieved, :notes)");
-            $stmt->execute([':cid'=>$selected_child, ':mid'=>$mid, ':achieved'=>$achieved, ':notes'=>$notes]);
+            $stmt = $conn->prepare("UPDATE milestone_record SET record_date=:record_date, notes=:notes WHERE id=:id");
+            $stmt->execute([':record_date'=>$record_date, ':notes'=>$notes, ':id'=>$exists['id']]);
+        } elseif ($achieved || $notes !== null) {
+            $stmt = $conn->prepare("INSERT INTO milestone_record (child_id, milestone_name, record_date, notes) VALUES (:cid, :mname, :record_date, :notes)");
+            $stmt->execute([':cid'=>$selected_child, ':mname'=>$milestone_name, ':record_date'=>$record_date, ':notes'=>$notes]);
         }
     }
     $success = "Milestone records updated successfully.";
@@ -62,25 +67,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['records']) && $role =
 
 $age_groups = [];
 if ($selected_child) {
-    $stmt = $conn->prepare("SELECT DISTINCT age_group FROM milestone ORDER BY id");
+    $stmt = $conn->prepare("SELECT recommended_age FROM milestone GROUP BY recommended_age ORDER BY " . age_order_sql('recommended_age'));
     $stmt->execute();
     $age_groups = $stmt->fetchAll(PDO::FETCH_COLUMN);
 
     $query = "
-        SELECT m.id as milestone_id, m.age_group, m.milestone_category, m.description,
-               mr.achieved, mr.notes
+        SELECT m.name AS milestone_name, m.recommended_age AS age_group, m.category,
+               mr.record_date, mr.notes
         FROM milestone m
         LEFT JOIN milestone_record mr
-        ON mr.milestone_id = m.id AND mr.child_id = :cid
+        ON mr.milestone_name = m.name AND mr.child_id = :cid
     ";
     $params = [':cid'=>$selected_child];
 
     if ($filter_age) {
-        $query .= " WHERE m.age_group=:age_group ";
+        $query .= " WHERE m.recommended_age=:age_group ";
         $params[':age_group'] = $filter_age;
     }
 
-    $query .= " ORDER BY m.id";
+    $query .= " ORDER BY " . age_order_sql('m.recommended_age') . ", m.recommended_age, m.name";
     $stmt = $conn->prepare($query);
     $stmt->execute($params);
     $records = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -109,7 +114,7 @@ include '../../includes/header.php';
             <select name="age_group" id="age_group" class="form-select w-auto d-inline-block" onchange="this.form.submit()">
                 <option value="" <?= !$filter_age ? 'selected' : '' ?>>All Ages</option>
                 <?php foreach ($age_groups as $age): ?>
-                    <option value="<?= $age ?>" <?= ($filter_age == $age) ? 'selected' : '' ?>><?= $age ?></option>
+                    <option value="<?= htmlspecialchars($age) ?>" <?= ($filter_age == $age) ? 'selected' : '' ?>><?= htmlspecialchars($age) ?></option>
                 <?php endforeach; ?>
             </select>
         <?php endif; ?>
@@ -138,7 +143,7 @@ include '../../includes/header.php';
                 <tbody>
                     <?php 
                     $current_age_group = '';
-                    foreach ($records as $row): 
+                    foreach ($records as $i => $row): 
                         if ($current_age_group !== $row['age_group']):
                             $current_age_group = $row['age_group'];
                     ?>
@@ -146,22 +151,30 @@ include '../../includes/header.php';
                         <td colspan="5" class="bg-light fw-bold"><?= htmlspecialchars($current_age_group) ?></td>
                     </tr>
                     <?php endif; ?>
-                    <tr class="<?= $row['achieved'] ? 'table-success' : '' ?>">
+                    <tr class="<?= $row['record_date'] ? 'table-success' : '' ?>">
                         <td><?= htmlspecialchars($row['age_group']) ?></td>
-                        <td><?= htmlspecialchars(ucwords(str_replace('_',' ',$row['milestone_category']))) ?></td>
-                        <td><?= htmlspecialchars($row['description']) ?></td>
+                        <td><?= htmlspecialchars(ucwords(str_replace('_',' ',$row['category']))) ?></td>
+                        <td>
+                            <?= htmlspecialchars($row['milestone_name']) ?>
+                            <?php if ($role === 'parent'): ?>
+                                <input type="hidden" name="records[<?= $i ?>][milestone_name]" value="<?= htmlspecialchars($row['milestone_name']) ?>">
+                            <?php endif; ?>
+                        </td>
                         <td class="text-center">
                             <?php if ($role === 'parent'): ?>
-                                <input type="checkbox" name="records[<?= $row['milestone_id'] ?>][achieved]" value="1" <?= $row['achieved'] ? 'checked' : '' ?>>
+                                <input type="checkbox" name="records[<?= $i ?>][achieved]" value="1" <?= $row['record_date'] ? 'checked' : '' ?>>
                             <?php else: ?>
-                                <input type="checkbox" disabled <?= $row['achieved'] ? 'checked' : '' ?>>
+                                <input type="checkbox" disabled <?= $row['record_date'] ? 'checked' : '' ?>>
+                            <?php endif; ?>
+                            <?php if ($row['record_date']): ?>
+                                <div class="small"><?= htmlspecialchars($row['record_date']) ?></div>
                             <?php endif; ?>
                         </td>
                         <td>
                             <?php if ($role === 'parent'): ?>
-                                <input type="text" name="records[<?= $row['milestone_id'] ?>][notes]" class="form-control" value="<?= htmlspecialchars($row['notes']) ?>">
+                                <input type="text" name="records[<?= $i ?>][notes]" class="form-control" value="<?= htmlspecialchars($row['notes'] ?? '') ?>">
                             <?php else: ?>
-                                <input type="text" class="form-control" value="<?= htmlspecialchars($row['notes']) ?>" disabled>
+                                <input type="text" class="form-control" value="<?= htmlspecialchars($row['notes'] ?? '') ?>" disabled>
                             <?php endif; ?>
                         </td>
                     </tr>

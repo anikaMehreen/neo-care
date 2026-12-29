@@ -1,6 +1,7 @@
 <?php
 session_start();
 require_once(__DIR__ . '/../../configuration/child_growth_db.php');
+require_once(__DIR__ . '/../../includes/helpers.php');
 
 if (!isset($_SESSION['user_id'])) {
     header("Location: ../auth/login.php");
@@ -30,7 +31,7 @@ if ($role === 'parent') {
     require_once(__DIR__ . '/../consultation/doctor/doctor_authorization.php'); 
     $children = get_assigned_children($conn, $user_id);
 
-    if ($selected_child && !get_assigned_children($conn, $user_id, $selected_child)) {
+    if ($selected_child && !in_array($selected_child, array_column($children, 'id'))) {
         $selected_child = null;
     }
 } else {
@@ -39,31 +40,33 @@ if ($role === 'parent') {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $role === 'parent' && $selected_child && isset($_POST['records'])) {
-    foreach ($_POST['records'] as $vid => $data) {
+    foreach ($_POST['records'] as $data) {
+        $vaccination_name = $data['vaccination_name'] ?? '';
         $due_date = !empty($data['due_date']) ? $data['due_date'] : null;
         $completed_date = !empty($data['completed_date']) ? $data['completed_date'] : null;
         $status = !empty($data['status']) ? $data['status'] : null;
 
-        $chk = $conn->prepare("SELECT id FROM vaccination_record WHERE child_id=:cid AND vaccination_id=:vid");
-        $chk->execute([':cid'=>$selected_child, ':vid'=>$vid]);
+        $chk = $conn->prepare("SELECT 1 FROM vaccination_record WHERE child_id=:cid AND vaccination_name=:vname");
+        $chk->execute([':cid'=>$selected_child, ':vname'=>$vaccination_name]);
         $exists = $chk->fetch();
 
         if ($exists) {
             $stmt = $conn->prepare("UPDATE vaccination_record 
                                     SET due_date=:due, completed_date=:completed, status=:status 
-                                    WHERE id=:id");
+                                    WHERE child_id=:cid AND vaccination_name=:vname");
             $stmt->execute([
                 ':due'=>$due_date,
                 ':completed'=>$completed_date,
                 ':status'=>$status,
-                ':id'=>$exists['id']
+                ':cid'=>$selected_child,
+                ':vname'=>$vaccination_name
             ]);
         } else {
-            $stmt = $conn->prepare("INSERT INTO vaccination_record (child_id, vaccination_id, due_date, completed_date, status) 
-                                    VALUES (:cid, :vid, :due, :completed, :status)");
+            $stmt = $conn->prepare("INSERT INTO vaccination_record (child_id, vaccination_name, due_date, completed_date, status) 
+                                    VALUES (:cid, :vname, :due, :completed, :status)");
             $stmt->execute([
                 ':cid'=>$selected_child,
-                ':vid'=>$vid,
+                ':vname'=>$vaccination_name,
                 ':due'=>$due_date,
                 ':completed'=>$completed_date,
                 ':status'=>$status
@@ -76,12 +79,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $role === 'parent' && $selected_chi
 $records = [];
 if ($selected_child) {
     $stmt = $conn->prepare("
-        SELECT v.id as vaccine_id, v.name as vaccine_name, v.recommended_age,
+        SELECT v.name as vaccine_name, v.dosage, v.recommended_age,
                vr.due_date, vr.completed_date, vr.status
         FROM vaccination v
         LEFT JOIN vaccination_record vr
-        ON vr.vaccination_id = v.id AND vr.child_id = :cid
-        ORDER BY v.id
+        ON vr.vaccination_name = v.name AND vr.child_id = :cid
+        ORDER BY " . age_order_sql('v.recommended_age') . ", v.name
     ");
     $stmt->execute([':cid'=>$selected_child]);
     $records = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -118,6 +121,7 @@ include '../../includes/header.php';
                 <thead class="table-light">
                     <tr>
                         <th>Vaccine</th>
+                        <th>Dosage</th>
                         <th>Recommended Age</th>
                         <th>Due Date</th>
                         <th>Status</th>
@@ -125,13 +129,19 @@ include '../../includes/header.php';
                     </tr>
                 </thead>
                 <tbody>
-                    <?php foreach ($records as $row): ?>
+                    <?php foreach ($records as $i => $row): ?>
                         <tr>
-                            <td><?= htmlspecialchars($row['vaccine_name']) ?></td>
+                            <td>
+                                <?= htmlspecialchars($row['vaccine_name']) ?>
+                                <?php if ($role === 'parent'): ?>
+                                    <input type="hidden" name="records[<?= $i ?>][vaccination_name]" value="<?= htmlspecialchars($row['vaccine_name']) ?>">
+                                <?php endif; ?>
+                            </td>
+                            <td><?= htmlspecialchars($row['dosage'] ?? '-') ?></td>
                             <td><?= htmlspecialchars($row['recommended_age']) ?></td>
                             <td>
                                 <?php if ($role === 'parent'): ?>
-                                    <input type="date" name="records[<?= $row['vaccine_id'] ?>][due_date]" 
+                                    <input type="date" name="records[<?= $i ?>][due_date]" 
                                            value="<?= $row['due_date'] ?>" class="form-control">
                                 <?php else: ?>
                                     <?= htmlspecialchars($row['due_date'] ?? '-') ?>
@@ -139,7 +149,7 @@ include '../../includes/header.php';
                             </td>
                             <td>
                                 <?php if ($role === 'parent'): ?>
-                                    <select name="records[<?= $row['vaccine_id'] ?>][status]" class="form-select">
+                                    <select name="records[<?= $i ?>][status]" class="form-select">
                                         <option value="" <?= $row['status'] === null ? 'selected' : '' ?>>Select</option>
                                         <option value="Pending" <?= $row['status'] === 'Pending' ? 'selected' : '' ?>>Pending</option>
                                         <option value="Completed" <?= $row['status'] === 'Completed' ? 'selected' : '' ?>>Completed</option>
@@ -150,7 +160,7 @@ include '../../includes/header.php';
                             </td>
                             <td>
                                 <?php if ($role === 'parent'): ?>
-                                    <input type="date" name="records[<?= $row['vaccine_id'] ?>][completed_date]" 
+                                    <input type="date" name="records[<?= $i ?>][completed_date]" 
                                            value="<?= $row['completed_date'] ?>" class="form-control">
                                 <?php else: ?>
                                     <?= htmlspecialchars($row['completed_date'] ?? '-') ?>

@@ -9,8 +9,12 @@ if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'parent') {
 
 $id = $_GET['id'] ?? null;
 if ($id) {
-    $stmt = $conn->prepare("DELETE FROM toilet_log WHERE id = ?");
-    $stmt->execute([$id]);
+    $stmt = $conn->prepare("
+        DELETE tl FROM toilet_log tl
+        JOIN child c ON tl.child_id = c.id
+        WHERE tl.id = :id AND c.parent_id = :parent_id
+    ");
+    $stmt->execute([':id' => $id, ':parent_id' => $_SESSION['user_id']]);
 }
 header("Location: list.php");
 exit;

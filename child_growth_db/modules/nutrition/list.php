@@ -18,12 +18,12 @@ if ($search) {
 }
 
 $stmt = $conn->prepare("
-    SELECT np.NId, np.diet_type, np.age_range, r.RecId, r.name AS recipe_name, r.description, r.recommended_age
+    SELECT np.id AS plan_id, np.diet_type, np.age_range, r.name AS recipe_name, r.description, r.recommended_age
     FROM nutrition_plan np
-    LEFT JOIN rec_includes ri ON np.NId = ri.NId
-    LEFT JOIN recipe r ON ri.RecId = r.RecId
+    LEFT JOIN rec_includes ri ON np.id = ri.nutrition_plan_id
+    LEFT JOIN recipe r ON ri.recipe_name = r.name
     $searchQuery
-    ORDER BY np.NId, r.RecId
+    ORDER BY np.id, r.name
 ");
 $stmt->execute($params);
 $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -56,9 +56,9 @@ $colorMap = [
     <?php else: 
         $currentPlan = null;
         foreach ($results as $row):
-            if ($currentPlan !== $row['NId']):
+            if ($currentPlan !== $row['plan_id']):
                 if ($currentPlan !== null) echo "</ul></div>"; // close previous plan list
-                $currentPlan = $row['NId'];
+                $currentPlan = $row['plan_id'];
                 $dietType = $row['diet_type'];
                 $headerClass = $colorMap[$dietType]['header'] ?? 'bg-light';
                 $badgeClass = $colorMap[$dietType]['badge'] ?? 'bg-secondary';
@@ -70,7 +70,7 @@ $colorMap = [
         <ul class="list-group list-group-flush">
     <?php
             endif;
-            if ($row['RecId']):
+            if ($row['recipe_name']):
     ?>
             <li class="list-group-item">
                 <strong><?= htmlspecialchars($row['recipe_name']) ?></strong>
